@@ -2,6 +2,8 @@ package main
 
 import "sync"
 
+// Goal: baseline with no race. Both goroutines increment the counter while
+// holding the same mutex. Chronos should report nothing.
 type Counter struct {
 	mu    sync.Mutex
 	value int

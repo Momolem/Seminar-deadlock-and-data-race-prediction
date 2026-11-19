@@ -22,3 +22,9 @@ Act as an independent tool reviewer. You will deploy the open-source Go static a
 3. <b>Deconstruct the RELAY Paper:</b> Read the RELAY paper. Skip the dense formal notation and focus heavily on how it builds "function summaries" to pass lock and memory access information up the call graph.
 
 4. <b>The Evaluation Report:</b> Summarize your findings. Why do static tools like Chronos struggle with complex modern language features like Go channels, while a framework like RELAY could scale across massive legacy codebases? What are the inherent trade-offs between false positives and false negatives in static analysis?
+
+### Task write-ups
+
+- [Task 2: Chronos stress tests](docs/Task2.md)
+- [Task 3: RELAY paper analysis](docs/Task3.md)
+- [Task 4: Evaluation report draft](docs/Task4.md)
