@@ -1,18 +1,24 @@
 # Chronos & RELAY
-Wie findet man Data Races und was kann dabei schiefgehen?
-
 ## Einstieg
 
 - Nebenläufige Programme sind schwer zu testen
 - Ein Data Race tritt nur bei bestimmter Reihenfolge auf
 - Der Test läuft grün, der Fehler kommt erst in der Produktion
-<!-- 
-**Frage:** Findet ein Test jeden möglichen Ablauf?
 
 - Heute: **Chronos** (statisches Race-Tool für Go)
 - Ein Beispiel, Schritt für Schritt durchgespielt
 - Wo Chronos sich irrt
-- Vergleich mit dem RELAY-Paper (große C-Programme) -->
+- Vergleich mit dem RELAY-Paper (große C-Programme)
+
+## Dynamic vs. Static
+
+| Dynamisch | Statisch |
+| --- | --- |
+| Beobachtet einen konkreten Programmlauf | Analysiert den Code ohne ihn auszuführen |
+| Findet nur Races, die im Test tatsächlich auftreten | Kann auch nicht ausgeführte Abläufe untersuchen |
+| Verpasst ungetestete Abläufe | Muss approximieren und liefert daher mögliche Fehlmeldungen |
+
+**Trade-off:** Laufzeitabdeckung gegen Analyse-Ungenauigkeit.
 
 ## Beispiel: `mutex-race`
 ```go
@@ -77,16 +83,6 @@ Ein Race ist nur möglich, wenn alle vier Bedingungen gelten:
 
 > Disjunkte Locksets sind ein **Hinweis auf ein mögliches Race**, kein Beweis.
 > Ein gemeinsamer Lock auf beiden Seiten schützt dagegen den Zugriff.
-
-## Static vs. dynamic
-
-| Dynamisch | Statisch |
-| --- | --- |
-| Beobachtet einen konkreten Programmlauf | Analysiert den Code ohne ihn auszuführen |
-| Findet nur Races, die im Test tatsächlich auftreten | Kann auch nicht ausgeführte Abläufe untersuchen |
-| Verpasst ungetestete Abläufe | Muss approximieren und liefert daher mögliche Fehlmeldungen |
-
-**Trade-off:** Laufzeitabdeckung gegen Analyse-Ungenauigkeit.
 
 ## Chronos am Beispiel
 
@@ -260,7 +256,6 @@ unterscheidet sich aber.
 | Zugriffe mit Lockset erfassen | RELAY: bottom-up über den Aufrufgraphen. Chronos: ab `main` |
 | Lock-Wirkung über Aufrufe hinweg verfolgen | Beide mit relativen Locksets. Chronos setzt Parameter nicht um |
 | Ergebnisse wiederverwenden | RELAY: symbolische Zusammenfassungen, mit den echten Argumenten eingesetzt. Chronos: Cache ohne Einsetzen der Argumente |
-| Aliase vor dem Konfliktvergleich klären | RELAY: Steensgaard-Analyse. Chronos: Points-to-Analyse auf SSA-Werten |
 
 ## Fazit
 
