@@ -20,6 +20,14 @@ PROGRAMS=(
     "chan-sync"
     "chan-control"
     "waitgroup-sync"
+    "alias-fp"
+    "alias-closure"
+    "alias-tp"
+    "alias-capture"
+    "alias-noalias"
+    "alias-call"
+    "alias-ctx"
+    "alias-sig"
 )
 
 # Goal description for each program.
@@ -33,6 +41,14 @@ declare -A GOALS=(
     [chan-sync]="false positive on channel synchronization. The send and receive order the write before the read, so there is no data race. Chronos does not treat channels as synchronization and reports one anyway."
     [chan-control]="control for chan-missed. The same race, but the goroutine is a closure literal. Chronos can follow that, so it should report the race."
     [waitgroup-sync]="false positive on WaitGroup synchronization. Done and Wait order the write before the read, so there is no data race. Chronos does not treat a WaitGroup as synchronization and reports one anyway."
+    [alias-fp]="false positive from flow-insensitive points-to. p points to A, then to B, and write(p, ...) gets A in one goroutine and B in the other. No real race, but the flow-insensitive set {A, B} puts both writes in one group. Chronos should report a false positive."
+    [alias-closure]="same idea as alias-fp, but the goroutine is a closure literal with a parameter. Chronos reports nothing, which is correct at runtime. Documents that the result depends on how the goroutine is started."
+    [alias-tp]="true alias. c and q point to the same object, one goroutine locks and the other does not. Chronos should report the race."
+    [alias-capture]="closure captures p, which is reassigned after the first go statement. At runtime both goroutines may end up on B, so a race is possible. Chronos should report it."
+    [alias-noalias]="two different objects A and B with no alias, each goroutine writes its own object. Chronos should report nothing."
+    [alias-call]="same situation as alias-capture, but the write happens in the helper write(q, v). Chronos should report the race."
+    [alias-ctx]="identity helper id(c) returns its argument, so a and b point to different objects and there is no race. A context-insensitive analysis could merge them. Chronos reports nothing here."
+    [alias-sig]="locked(c) and unlocked(c) have the same signature func(*Counter). A real race between the locked and the unlocked write. Checks that the signature-keyed function cache does not hide the race."
 )
 
 # Escape characters that would break the Markdown table or the HTML <pre> cell.
