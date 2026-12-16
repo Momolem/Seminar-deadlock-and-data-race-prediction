@@ -8,8 +8,8 @@ type Counter struct {
 
 func (c *Counter) Increment() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.value++          // <- Zugriff 1: Schreiben, geschützt durch c.mu
+	c.mu.Unlock()
 }
 
 func (c *Counter) Reset() {
@@ -45,10 +45,19 @@ Zwei Threads greifen auf dieselbe Speicherstelle zu, und:
 - Statischer Race-Detektor für Go: Das Programm wird nicht ausgeführt, der Quelltext wird zur Compile-Zeit analysiert
 - Startet bei `main`, verfolgt Zeiger und Locksets und meldet Race-Kandidaten
 
+Chronos-Ausgabe für das Beispiel (gekürzt):
+
+```
+Potential race condition:
+ Access1: c.value++
+ Access2: c.value = 0 // BUG: missing c.mu.Lock()
+```
+
 **RELAY**
 - Konzept aus einem Paper
 - Statische Race-Analyse für große C-Programme
-- Bottom-up über den Callgraphen: Zusammenfassungen werden vom Blatt zur Wurzel berechnet und beim Aufruf eingesetzt
+- Fokus auf Performance / Parallelisierungsmöglichkeit
+- Bottom-up über den Callgraphen: Zusammenfassungen (basierend auf Locksets) werden vom Blatt zur Wurzel berechnet und beim Aufruf eingesetzt
 
 Beide arbeiten mit **Locksets**.
 
@@ -56,22 +65,22 @@ Beide arbeiten mit **Locksets**.
 
 ## Erkennung von Data Races via Lockset
 
-- **Lockset** = Menge der Locks, die beim Zugriff gehalten werden.
+- **Lockset** = Menge der Locks, die beim Zugriff auf eine Speicherstelle gehalten werden.
 - Das Lockset wird aus dem Programmtext hergeleitet.
-- Verschiedene Variablen können auf dasselbe Lock zeigen, z. B. `c.mu` und `d.mu`, wenn `d := c` gilt. Das ist ein Aliasproblem.
-- Ein Race ist möglich, wenn alle vier Bedingungen gelten:
 
 ```go
 func (c *Counter) Increment() {
 	c.mu.Lock()           // Lockset: {} -> {c.mu}
-	defer c.mu.Unlock()   // Lockset: {c.mu} -> {}
 	c.value++             // write c.value, Lockset {c.mu}   (G1)
+	c.mu.Unlock()   	  // Lockset: {c.mu} -> {}
 }
 
-func (c *Counter) Reset() {
-	c.value = 0           // write c.value, Lockset {}       (G2)  <- BUG
+func (counter *Counter) Reset() {
+	counter.value = 0           // write counter.value, Lockset {}       (G2)  <- BUG
 }
 ```
+
+- Ein Race ist möglich, wenn alle vier Bedingungen gelten:
 
 | Bedingung | Im Beispiel |
 | --- | --- |
@@ -80,7 +89,9 @@ func (c *Counter) Reset() {
 | Nicht geordnet | G1 und G2 sind nicht geordnet |
 | Kein gemeinsamer Lock | `{c.mu} ∩ {} = ∅` |
 
-> Disjunkte Locksets sind ein **Hinweis**, kein Beweis.
+> Disjunkte Locksets sind ein **Hinweis** auf eine Race Condition, kein Beweis.
+
+- Wie erkenne ich Verweise auf die selbe Speicherstelle bei einer statischen Analyse? -> Alias Problem
 
 ---
 
@@ -89,7 +100,6 @@ func (c *Counter) Reset() {
 **Das Problem**
 - Ein Race existiert nur, wenn beide Zugriffe **dieselbe Speicherstelle** treffen.
 - Statisch wissen wir nicht immer, ob zwei Zeiger auf dasselbe Objekt zeigen.
-- Zu grob -> False Positives (z. B. wenn ein Zeiger später auf ein anderes Objekt zeigt).
 
 **Beispiel:**
 ```go
@@ -121,7 +131,12 @@ p.v = 1   // Schreibzugriff auf {A, B}
           // a und b bleiben getrennt: {A} und {B}
 ```
 
-> **Achtung, False Positive:** Die Menge von `p` enthält B, obwohl `p` an dieser Stelle nur auf A zeigt. Die Analyse ignoriert die Reihenfolge und verbindet alle Ziele, die `p` jemals hatte. Ein Zugriff, der in Wirklichkeit nur auf A geht, wird deshalb auch mit einem Zugriff auf B verglichen. So entsteht ein Race-Verdacht, den es zur Laufzeit nicht gibt.
+> **Überapproximation -> False Positive:** 
+> - Die Menge von `p` enthält B, obwohl `p` an dieser Stelle nur auf A zeigt.
+> - Die Analyse ignoriert die Reihenfolge und verbindet alle Ziele, die `p` jemals hatte. 
+> - Ein Zugriff, der in Wirklichkeit nur auf A geht, wird deshalb auch mit einem Zugriff auf B verglichen. 
+> 
+> -> So entsteht ein Race-Verdacht, den es zur Laufzeit nicht gibt.
 
 **So findet Chronos damit Races**
 - Zugriffe werden nach ihrer Menge gruppiert, z. B. `p.v = 1` → {A, B}
@@ -152,22 +167,38 @@ func main() {
 	println(x)              // Zugriff 2
 }
 ```
--> Chronos meldet ein Race, obwohl der Channel die Zugriffe ordnet.
+
+Chronos meldet ein Race, obwohl der Channel die Zugriffe ordnet:
+
+```
+Potential race condition:
+ Access1: x = 1
+ Access2: println(x)
+```
 
 **False Negative:**
 - Funktionswert aus einem Channel: `f := <-tasks; go f()`
 - Chronos verfolgt `go f()` nur bei bekannten Funktionen und Closures
 -> Race wird **übersehen**: `No data races found`
+- Beispiel im Repo: [chan-missed](https://github.com/Momolem/Seminar-deadlock-and-data-race-prediction/tree/main/src/github.com/seminar/chan-missed)
 
 ---
 
 ## Fazit
 
-- **Locksets:** Ein gemeinsamer Lock schützt. Disjunkte Locksets sind ein Hinweis.
-- **Statisch:** Deckt Abläufe ab, die der Test nicht erreicht, leidet aber unter Aliasen und Synchronisation.
-- **Chronos:** Findet einfache Mutex-Races, produziert False Positives und Negatives bei Channels.
-- **RELAY:** Zeigt mit Zusammenfassungen, wie sich große Analysen skalierbar machen lassen. Auf dem Linux-Kernel (ca. 4,5 Mio. Zeilen) blieben nach Filtern 161 Warnungen, davon 25 von 31 geprüften echte Races.
-- Detailliertere Informationen und Beispiele, wie Chronos funktioniert, finden Sie unter: https://github.com/Momolem/Seminar-deadlock-and-data-race-prediction/
+- Statische Analyse deckt Abläufe ab, die Tests nicht erreichen, muss dafür aber approximieren.
+- Das Aliasproblem ist die zentrale Herausforderung. Chronos begegnet ihm mit einer Andersen-Analyse, die durch überapproximation Fehlmeldungen erzeugen kann.
+- Jede Ungenauigkeit beim Aliasing oder Bilden der Locksets kann zu einer Fehlmeldung führen.
+
+---
+
+### Weiterführend
+
+Während der Ausarbeitung habe ich mich tiefer mit den Themen beschäftigt. Dort finden Sie:
+
+- eine ausführlichere Beschreibung, wie Chronos funktioniert, mit weiteren Beispielen: https://github.com/Momolem/Seminar-deadlock-and-data-race-prediction/
+- eine inhaltliche Zusammenfassung von RELAY 
+- eine tiefere Erklärung der Aliasanalyse, einschließlich der Steensgaard-Analyse, in der Ausarbeitung
 
 ![QR-Code zum Repo](qr-repo.png)
 
