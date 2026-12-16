@@ -1,4 +1,5 @@
 # Aliasproblem
+
 ## Das Problem
 
 Es liegt nur dann eine Racecondition bei Datenzugriffen vor, wenn die Zugriffe die selbe Speicherstelle betreffen. Bei einer statischen Analyse ist es nicht immer sicher zu erkennen ob zwei Variablen auf das selbe Objekt zeigen oder nicht, da hier die Laufzeitinformationen nicht verfügbar sind. Genau das ist das Aliasproblem und stellt eine der Herausforderungen von statischen Analysetools dar.
@@ -91,13 +92,36 @@ main         t2         line 19  new sync.WaitGroup (wg)        pts = {line 19}
 
 Die Zeilen beziehen sich auf `alias-fp/main.go`. Der Parameter `q` zeigt auf beide Allokationen, obwohl G1 nur `A` und G2 nur `B` erhält.
 
+**Überapproximation am Minimalbeispiel:** Dasselbe Prinzip, ohne Funktionsgrenze:
+
+```go
+a := &X{} // a: {A}
+b := &X{} // b: {B}
+
+p := a    // p: {A}
+if cond {
+	p = b // p: {A, B}, Reihenfolge ignoriert
+}
+p.v = 1   // Schreibzugriff auf {A, B}
+          // a und b bleiben getrennt: {A} und {B}
+```
+
+- Die Analyse fasst alle Ziele zusammen, die `p` an irgendeiner Stelle haben kann. Die Reihenfolge `p = a` vor `p = b` geht verloren. Deshalb ist `pts(p) = {A, B}`, obwohl `p` an der Stelle `p.v = 1` nur auf A oder B zeigt, je nach `cond`.
+- Der Schreibzugriff `p.v = 1` landet in der Gruppe von A und in der Gruppe von B.
+- Ein einzelner Zugriff reicht nicht für eine Meldung. Eine Meldung entsteht erst, wenn in derselben Gruppe ein zweiter Zugriff liegt, der mindestens ein Schreibzugriff ist, aus einer nebenläufigen Goroutine stammt und keinen gemeinsamen Lock hält.
+- Schreibt ein zweiter Zugriff über `a` in einer anderen Goroutine ohne Lock auf A, vergleicht Chronos die beiden Zugriffe in der Gruppe A und meldet ein Race. Zur Laufzeit ist aber vielleicht nur `cond == false` möglich, oder die Goroutinen laufen nie gleichzeitig auf A. Der Verdacht ist dann ein **False Positive**.
+
+> Die Analyse verbindet alle Ziele, die `p` jemals hatte. Ein Zugriff, der in Wirklichkeit nur auf A geht, wird deshalb mit einem Zugriff auf B verglichen, falls beide in derselben Gruppe landen. So entsteht ein Race-Verdacht, den es zur Laufzeit nicht geben muss.
+
+Die Überapproximation ist sicher, weil keine echten Ziele verloren gehen. Sie erzeugt aber zusätzliche Meldungen. Eine ausführlichere Fassung steht in [Aliasing: Wie die Andersen-Analyse einen Fehlalarm erzeugt](docs/Aliasing-Ueberapproximation.md).
+
 **Stärken:**
 
 - Die Analyse ist präziser als eine Steensgaard-Analyse. Jeder Zeiger bekommt eine eigene Menge `pts(...)`, statt eine Klasse mit anderen Zeigern zu teilen.
 - Die Analyse ist feldsensitiv: `x.value` und `x.mu` bekommen getrennte Mengen.
 - Laut Dokumentation ist sie für reines Go ohne `reflect` und `unsafe` vollständig: Ist ein Zeiger in einer möglichen Ausführung auf ein Objekt gerichtet, wird das gemeldet. Chronos aktiviert die `reflect`-Modellierung nicht, `reflect` wird also ignoriert.
 - Funktionen mit einem einzigen Block, höchstens 10 Instruktionen und ohne Aufrufe werden pro Aufrufstelle neu analysiert (`shouldUseContext` in `go/pointer/gen.go`). Dazu kommen Intrinsics und synthetische Wrapper. Im Test `alias-ctx` liefert `id(t0)` deshalb `{line 15}` und `id(t1)` `{line 16}`, obwohl `id` nur einmal im Programm steht.
-- Zeiger werden über Funktionsgrenzen hinweg verfolgt (README: „Detects races on pointers passed around the program“).
+- Zeiger werden über Funktionsgrenzen hinweg verfolgt (README: "Detects races on pointers passed around the program").
 
 **Schwächen:**
 
@@ -119,15 +143,15 @@ RELAY löst das Aliasproblem zweistufig: zuerst grob und global, dann präzise p
 
 **3. Einsetzen beim Aufruf (Abschnitt 3.3, Figur 5 und 6):** Die Zusammenfassung einer Funktion wird beim Aufruf mit den **echten Argumenten** ersetzt (`rebind`). Ein Zugriff wird nur übernommen, wenn er von Globals oder Formalen des Aufrufers aus erreichbar ist (`isAccessible`).
 
-**4. Thread-Escape (Abschnitt 3.1):** Speicherstellen, die andere Threads erreichen können, werden nach jedem Aufruf auf ⊤ („beliebiger Wert“) gesetzt. Nur nicht entkommende lokale Variablen werden genau verfolgt.
+**4. Thread-Escape (Abschnitt 3.1):** Speicherstellen, die andere Threads erreichen können, werden nach jedem Aufruf auf ⊤ ("beliebiger Wert") gesetzt. Nur nicht entkommende lokale Variablen werden genau verfolgt.
 
 **Quellen der Unsoundheit (Abschnitt 1 und 4.2):**
 
 - Funktionszeiger werden durch eine **dateiweise** Alias-Analyse optimistisch aufgelöst.
 - Die Points-to-Analyse ist **flussinsensitiv, feldinsensitiv und arithmetikinsensitiv**.
-- Ein „Blob“-Repräsentant fasst über 10.000 Objekte zusammen. Aliasmeldungen darauf sind meist False Positives.
+- Ein "Blob"-Repräsentant fasst über 10.000 Objekte zusammen. Aliasmeldungen darauf sind meist False Positives.
 
-**Filter (Abschnitt 4.3):** Der Filter „Large Points-To Reps“ verwirft Warnungen, deren Lvalues Repräsentanten mit mehr als k = 1 Lvalues haben. Er ist bewusst unsound.
+**Filter (Abschnitt 4.3):** Der Filter "Large Points-To Reps" verwirft Warnungen, deren Lvalues Repräsentanten mit mehr als k = 1 Lvalues haben. Er ist bewusst unsound.
 
 **Beispiel: Flussinsensitivität führt zu einem False Positive**
 
@@ -181,7 +205,7 @@ Zur Laufzeit gibt es **kein echtes Race**, weil G1 auf A und G2 auf B schreibt.
 | Folge im Beispiel | `pts(q) = {A, B}`, Gruppe A enthält beide Zugriffe | Alle Zeiger in einer Klasse, `mayEqual` ist wahr |
 | Aufrufe | Meist kontextinsensitiv, kleine Funktionen kontextsensitiv | Bottom-up über den Aufrufgraphen, Zusammenfassungen werden mit echten Argumenten eingesetzt (`rebind`) |
 | Thread-Escape | Im Analysepfad kein Schritt erkennbar | Werte, die andere Threads erreichen, werden auf ⊤ gesetzt |
-| Umgang mit Ungenauigkeit | Keine Alias-Heuristiken | Filter wie „Large Points-To Reps“ |
+| Umgang mit Ungenauigkeit | Keine Alias-Heuristiken | Filter wie "Large Points-To Reps" |
 
 **Kernaussage:** Andersen-artige Mengen (Chronos) sind genauer als Steensgaard-Klassen (RELAY). Beide sind flussinsensitiv. Bei Chronos ist der Fehlalarm durch die Vermischung von `p = x` und `p = y` gemessen. Für RELAY ergibt er sich aus dem Paper, ist aber nicht gemessen. Dort gelten ganze Klassen als gleich, was die Präzision zusätzlich senkt.
 

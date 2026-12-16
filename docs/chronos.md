@@ -1,5 +1,7 @@
 # How Chronos Works—and Where RELAY Fits
 
+> Zur Übersicht: [Chronos am Beispiel](../README.md#chronos-am-beispiel) · [Bezug zwischen Chronos und RELAY](../README.md#bezug-zwischen-chronos-und-relay) · [Grenzen von Chronos](../README.md#grenzen-von-chronos-false-positives-und-false-negatives)
+
 ## In a nutshell
 
 Chronos is a **static data-race detector for Go**. Without running the program, it follows the code reachable from `main`, records memory accesses together with the locks held at each access, and reports pairs of accesses that may touch the same memory, may run concurrently, have a write among them, and share no lock.
@@ -60,7 +62,7 @@ Chronos shares the relative-lockset and summary design. It does not share the sy
 
 ## Limitations
 
-These come from the code and from our tests ([Task 2](Task2.md), [Task 4](Task4.md)):
+These come from the code and from our tests ([Stress tests](Chronos-Stresstests.md), [Evaluation](Bewertung-FP-FN.md)):
 
 - **Channels, `sync.WaitGroup`, `once`, `cond`, and `atomic`** are not modeled. This causes the false positives in our channel and WaitGroup examples.
 - **Only `sync.Mutex` is recognized.** `sync.RWMutex` is not.
@@ -76,4 +78,4 @@ These come from the code and from our tests ([Task 2](Task2.md), [Task 4](Task4.
 - Locksets and accesses: [`chronos/domain/Lockset.go`](../chronos/domain/Lockset.go), [`chronos/domain/BlockState.go`](../chronos/domain/BlockState.go), [`chronos/domain/GuardedAccess.go`](../chronos/domain/GuardedAccess.go), [`chronos/domain/FunctionState.go`](../chronos/domain/FunctionState.go)
 - Alias analysis and reporting: [`chronos/pointerAnalysis/PointerAnalysis.go`](../chronos/pointerAnalysis/PointerAnalysis.go), [`chronos/output/warnings.go`](../chronos/output/warnings.go)
 - Supported and unsupported features: [`chronos/README.md`](../chronos/README.md)
-- Our test results: [Task 2](Task2.md), [Task 4](Task4.md). RELAY analysis: [Task 3](Task3.md). Generated report: [`chronos-report.md`](../chronos-report.md)
+- Our test results: [Stress tests](Chronos-Stresstests.md), [Evaluation](Bewertung-FP-FN.md). RELAY analysis: [RELAY](RELAY-Analyse.md). Generated report: [`chronos-report.md`](../chronos-report.md)
