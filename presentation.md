@@ -43,7 +43,7 @@ Zwei Threads greifen auf dieselbe Speicherstelle zu, und:
 
 **Chronos**
 - Statischer Race-Detektor für Go: Das Programm wird nicht ausgeführt, der Quelltext wird zur Compile-Zeit analysiert
-- Startet bei `main`, verfolgt Zeiger und Locksets und meldet Race-Kandidaten
+- Ausgehend von `main` werden Speicherzugriffe mit ihren Locksets erfasst, über eine Points-to-Analyse nach Aliasing gruppiert und Konfliktpaare als Race-Kandidaten gemeldet
 
 Chronos-Ausgabe für das Beispiel (gekürzt):
 
