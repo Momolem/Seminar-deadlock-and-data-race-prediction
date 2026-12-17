@@ -131,6 +131,10 @@ p.v = 1   // Schreibzugriff auf {A, B}
           // a und b bleiben getrennt: {A} und {B}
 ```
 
+**So findet Chronos damit Races**
+- Zugriffe werden nach ihrer Menge gruppiert, z. B. `p.v = 1` → {A, B}
+- Pro Gruppe werden Zugriffspaare geprüft: mindestens ein Schreibzugriff, kein gemeinsamer Lock, möglicherweise nebenläufig
+
 > **Überapproximation -> False Positive:** 
 > - Die Menge von `p` enthält B, obwohl `p` an dieser Stelle nur auf A zeigt.
 > - Die Analyse ignoriert die Reihenfolge und verbindet alle Ziele, die `p` jemals hatte. 
@@ -138,9 +142,6 @@ p.v = 1   // Schreibzugriff auf {A, B}
 > 
 > -> So entsteht ein Race-Verdacht, den es zur Laufzeit nicht gibt.
 
-**So findet Chronos damit Races**
-- Zugriffe werden nach ihrer Menge gruppiert, z. B. `p.v = 1` → {A, B}
-- Pro Gruppe werden Zugriffspaare geprüft: mindestens ein Schreibzugriff, kein gemeinsamer Lock, möglicherweise nebenläufig
 
 ---
 
