@@ -10,7 +10,7 @@ Die Aufgabe nennt zwei Fälle: ein Race mit `sync.Mutex` und ein Race mit Channe
 
 Programm: [mutex-race/main.go](../src/github.com/seminar/mutex-race/main.go)
 
-`Increment` hält den Mutex, `Reset` nicht. Die beiden Goroutinen greifen deshalb ungeschützt auf `c.value` zu.
+`Increment` hält den Mutex, `Reset` nicht. Damit ist der Inkrement-Zugriff geschützt, der Reset-Zugriff aber nicht; die beiden konkurrierenden Zugriffe auf `c.value` sind nicht gemeinsam synchronisiert.
 
 Chronos meldet:
 

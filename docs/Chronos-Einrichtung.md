@@ -43,4 +43,4 @@ Chronos erkennt das Race und gibt für beide Zugriffe den Aufrufpfad an. Damit i
 
 ## Einordnung
 
-Die beiden Testläufe zeigen, dass Chronos korrekt arbeitet, sobald die Ordnerstruktur stimmt. Die Ergebnisse für die weiteren Testprogramme sind im Bericht [chronos-report.md](../chronos-report.md) festgehalten. Die Stresstests mit Channels und WaitGroups werden im Artikel [Stresstests: Grenzen von Chronos](Chronos-Stresstests.md) behandelt.
+Die beiden Testläufe zeigen, dass die Einrichtung für diese einfachen Fälle funktioniert; sie belegen keine allgemeine Korrektheit des Analyzers. Die Ergebnisse für die im Bericht enthaltenen weiteren Testprogramme sind in [chronos-report.md](../chronos-report.md) festgehalten. Die Stresstests mit Channels und WaitGroups werden im Artikel [Stresstests: Grenzen von Chronos](Chronos-Stresstests.md) behandelt.

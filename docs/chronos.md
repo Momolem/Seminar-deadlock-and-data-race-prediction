@@ -1,81 +1,82 @@
-# How Chronos Works—and Where RELAY Fits
+# Wie Chronos funktioniert und wo RELAY einzuordnen ist
 
 > Zur Übersicht: [Chronos am Beispiel](../README.md#chronos-am-beispiel) · [Bezug zwischen Chronos und RELAY](../README.md#bezug-zwischen-chronos-und-relay) · [Grenzen von Chronos](../README.md#grenzen-von-chronos-false-positives-und-false-negatives)
 
-## In a nutshell
+## In Kürze
 
-Chronos is a **static data-race detector for Go**. Without running the program, it follows the code reachable from `main`, records memory accesses together with the locks held at each access, and reports pairs of accesses that may touch the same memory, may run concurrently, have a write among them, and share no lock.
+Chronos ist ein **statischer Data-Race-Detektor für Go**. Ohne das Programm auszuführen, verfolgt er den Code, der von `main` aus erreichbar ist, erfasst Speicherzugriffe zusammen mit den Locks, die bei jedem Zugriff gehalten werden, und meldet Paare von Zugriffen, die dieselbe Speicherstelle treffen können, nebenläufig laufen können, von denen mindestens einer ein Schreibzugriff ist und die keinen gemeinsamen Lock haben.
 
-A report is a **candidate for review**, not proof of a race. Missing reports are not proof of race freedom either: Chronos only models the synchronization it knows about (see [Limitations](#limitations)).
+Eine Meldung ist ein **Kandidat zur Prüfung**, kein Beweis für ein Race. Fehlende Meldungen sind ebenso kein Beweis für Race-Freiheit: Chronos modelliert nur die Synchronisation, die es kennt (siehe [Grenzen](#grenzen)).
 
-## How Chronos works
+## Wie Chronos funktioniert
 
-1. **Load and build SSA.** `chronos --file main.go --mod path/to/module` loads the program into Go's SSA form. Lock and unlock functions are identified up front, and the analysis starts at `main`. Only packages whose path matches the `--mod` value are analyzed; standard library and external packages are skipped.
+1. **Laden und SSA erzeugen.** `chronos --file main.go --mod path/to/module` lädt das Programm in Gos SSA-Form. Lock- und Unlock-Funktionen werden vorab identifiziert, und die Analyse beginnt bei `main`. Aus `--mod` wird der Modulname aus den letzten drei Pfadbestandteilen gebildet. Chronos analysiert aufgerufene Funktionen, deren Paketpfad diesen Namen enthält; Standardbibliothek und externe Pakete werden damit üblicherweise übersprungen.
 
-2. **Walk the code.** Chronos follows direct calls, closures, interface methods (all known implementations), and `defer`s. Each function is analyzed with an empty lockset, so its result describes only what happens inside it. The result is cached and merged into each caller. A `go` statement starts a new goroutine context, which Chronos uses to decide what can run concurrently. Recursion is cut off with a call stack.
+2. **Code durchlaufen.** Chronos folgt direkten Aufrufen, Closures, Interface-Methoden (Implementierungen, die unter den geladenen Laufzeittypen gefunden werden) und `defer`s. Jede Funktion wird mit einem leeren Lockset analysiert, ihr Ergebnis beschreibt also nur, was innerhalb der Funktion passiert. Das Ergebnis wird gecacht und in jeden Aufrufer eingefügt. Eine `go`-Anweisung startet einen neuen Goroutine-Kontext, mit dem Chronos entscheidet, was nebenläufig laufen kann. Rekursion wird mit einem Aufrufstapel abgebrochen.
 
-3. **Record guarded accesses.** Each read or write is stored with its value, source position, lockset, and goroutine context. Accesses come from loads, stores, field and index operations, map operations, and some built-ins. `sync.Mutex` `Lock` and `Unlock` calls update the lockset. At a branch merge, a lock stays "held" only if every branch holds it, and a lock released on any branch counts as released.
+3. **Erkannte Zugriffe erfassen.** Die vom Analyzer unterstützten Lese- und Schreiboperationen werden mit Wert, Quellposition, Lockset und Goroutine-Kontext gespeichert. Dazu gehören unter anderem Loads, Stores, Feld- und Index-Operationen, Map-Operationen und einige Built-ins. Nur Aufrufe von `Lock` und `Unlock` auf `sync.Mutex` aktualisieren das Lockset. An einem Zusammenführungspunkt von Verzweigungen bleibt ein Lock nur dann "gehalten", wenn jeder Zweig ihn hält. Ein Lock, der in einem Zweig freigegeben wird, gilt als freigegeben (siehe den dokumentierten Schnittfehler unter [Grenzen](#grenzen)).
 
-4. **Group accesses that may alias.** Chronos runs Andersen-style points-to analysis (`golang.org/x/tools/go/pointer`) on the access values. Accesses whose values may point to the same allocation are grouped together.
+4. **Mögliche Aliase gruppieren.** Chronos führt eine Points-to-Analyse im Stil von Andersen (`golang.org/x/tools/go/pointer`) auf den Werten der Zugriffe aus. Zugriffe, deren Werte auf dieselbe Allokation zeigen können, werden zusammen gruppiert.
 
-5. **Report conflicts.** Within a group, two accesses are reported when at least one is a write, they do not share a lock, they are in different goroutines, and their vector clocks show they may run concurrently. Each report gives both source lines and the call path to each access.
+5. **Konflikte melden.** Innerhalb einer Gruppe werden zwei Zugriffe gemeldet, wenn mindestens einer ein Schreibzugriff ist, sie keinen gemeinsamen Lock haben, in verschiedenen Goroutinen liegen und ihre Vektoruhren zeigen, dass sie nebenläufig laufen können. Jede Meldung nennt beide Quellzeilen und den Aufrufpfad zu jedem Zugriff.
 
-## Where RELAY fits
+## Einordnung von RELAY
 
-[RELAY](../relay.pdf) (Voung, Jhala, Lerner, FSE 2007) is a static race detector for C that scales to Linux 2.6.15 (about 4.5 million lines). Its key idea is to **summarize each function independently of its callers**, so each function is analyzed once and the results are reused:
+[RELAY](../relay.pdf) (Voung, Jhala, Lerner, FSE 2007) ist ein statischer Race-Detektor für C, der auf Linux 2.6.15 (etwa 4,5 Millionen Zeilen) skaliert. Seine Kernidee ist, **jede Funktion unabhängig von ihren Aufrufern zusammenzufassen**, sodass jede Funktion einmal analysiert und das Ergebnis wiederverwendet wird:
 
-- A **relative lockset** `(L+, L−)` records the locks a function definitely acquires (`L+`, a must set) and may release (`L−`, a may set), both relative to function entry.
-- A **guarded access** is a memory location, its relative lockset, and whether it is a read or a write.
-- A **summary** holds a function's relative lockset and its guarded accesses. Summaries are computed bottom-up over the call graph and substituted into callers at each call site, after formals are replaced by actuals.
-- **Warnings** are reported for pairs of thread entry points whose accesses may alias, have a write, and have disjoint must-held locksets.
+- Ein **relatives Lockset** `(L+, L−)` hält fest, welche Locks eine Funktion sicher erwirbt (`L+`, Must-Menge) und freigeben kann (`L−`, May-Menge), jeweils relativ zum Funktionseintritt.
+- Ein **geschützter Zugriff** besteht aus einer Speicherstelle, ihrem relativen Lockset und der Angabe, ob es ein Lesen oder ein Schreiben ist.
+- Eine **Zusammenfassung** enthält das relative Lockset einer Funktion und ihre geschützten Zugriffe. Zusammenfassungen werden bottom-up über den Aufrufgraphen berechnet und an jeder Aufrufstelle in den Aufrufer eingesetzt, nachdem die Formalparameter durch die tatsächlichen Argumente ersetzt wurden.
+- **Warnungen** werden für Paare von Thread-Einstiegspunkten gemeldet, deren Zugriffe aliasen können, von denen mindestens einer ein Schreibzugriff ist und deren Must-Locksets disjunkt sind.
 
-Chronos uses several of these ideas, but not the full algorithm:
+Chronos nutzt einige dieser Ideen, aber nicht den vollständigen Algorithmus:
 
-| RELAY | In Chronos | Where in the code |
+| RELAY | In Chronos | Wo im Code |
 | --- | --- | --- |
-| Relative lockset `(L+, L−)` | `Lockset` with `Locks` (must held) and `Unlocks` (may released). Each function starts with an empty lockset, so the result is relative to entry. | `domain/Lockset.go`, `ssaUtils/Functions.go` |
-| Applying a callee's lock effect at a call site (`lockUpdate`) | `UpdateWithNewLockSet` when a call's state is added to the caller | `domain/BlockState.go` (`AddFunctionCallState`) |
-| Must-set intersection and may-set union at merges | `MergeSiblingLockset` | `domain/Lockset.go` |
-| Guarded access `(lvalue, lockset, kind)` | `GuardedAccess` with value, lockset, read/write kind, and goroutine context | `domain/GuardedAccess.go` |
-| Function summary, reused at later calls | `FunctionState` cached per signature, with the context stripped and re-added on reuse | `ssaUtils/Functions.go`, `domain/FunctionState.go` |
-| Thread entry points | One goroutine context per `go` statement | `ssaUtils/Functions.go` (`GetBlockSummary`) |
-| `mayEqual` through a points-to graph | Points-to grouping of access values | `pointerAnalysis/PointerAnalysis.go` |
-| Report: may alias, a write, disjoint must-locksets | `IsConflicting`: not sharing a lock or goroutine, at least one write, and may be concurrent | `domain/GuardedAccess.go` |
+| Relatives Lockset `(L+, L−)` | `Lockset` mit `Locks` (Must-Menge) und `Unlocks` (May-Menge). Jede Funktion startet mit einem leeren Lockset, das Ergebnis ist also relativ zum Eintritt. | `domain/Lockset.go`, `ssaUtils/Functions.go` |
+| Anwenden der Lock-Wirkung eines Aufgerufenen an der Aufrufstelle (`lockUpdate`) | `UpdateWithNewLockSet`, wenn der Zustand eines Aufrufs zum Aufrufer hinzugefügt wird | `domain/BlockState.go` (`AddFunctionCallState`) |
+| Schnitt der Must-Menge und Vereinigung der May-Menge an Zusammenführungen | `MergeSiblingLockset` | `domain/Lockset.go` |
+| Geschützter Zugriff `(lvalue, lockset, kind)` | `GuardedAccess` mit Wert, Lockset, Art (Lesen/Schreiben) und Goroutine-Kontext | `domain/GuardedAccess.go` |
+| Funktionszusammenfassung, bei späteren Aufrufen wiederverwendet | `FunctionState`, pro Signatur gecacht, Kontext wird beim Wiederverwenden entfernt und neu gesetzt | `ssaUtils/Functions.go`, `domain/FunctionState.go` |
+| Thread-Einstiegspunkte | Ein Goroutine-Kontext pro `go`-Anweisung | `ssaUtils/Functions.go` (`GetBlockSummary`) |
+| `mayEqual` über einen Points-to-Graphen | Gruppierung der Zugriffswerte über Points-to | `pointerAnalysis/PointerAnalysis.go` |
+| Meldung: May-Alias, ein Schreibzugriff, disjunkte Must-Locksets | `IsConflicting`: kein gemeinsamer Lock oder Goroutine, mindestens ein Schreibzugriff, nebenläufig möglich | `domain/GuardedAccess.go` |
 
-### Where Chronos differs from RELAY
+### Wo Chronos von RELAY abweicht
 
-- **No symbolic substitution.** RELAY rewrites callee accesses in terms of the caller's actual arguments. Chronos keeps the callee's own SSA values and resolves aliasing only at the end, using whole-program points-to analysis. Locks are identified by the source position of the object that owns the mutex, not by a symbolic path such as `d->priv->lock`.
-- **Top-down from `main`.** RELAY processes the call graph bottom-up and can parallelize it. Chronos starts at `main` and caches each function the first time it is called. The cache is a memo, not a summary built in bottom-up order.
-- **Different alias analysis.** RELAY uses Steensgaard's flow-insensitive, unification-based analysis, which is nearly linear. Chronos uses Andersen-style inclusion-based analysis, which is more precise but more expensive.
-- **Concurrency from vector clocks.** RELAY compares pairs of thread entry points. Chronos gives each goroutine a vector clock, copied from its parent at the `go` statement.
-- **No post-filters.** RELAY uses heuristic filters to remove likely false positives (see below). Chronos has none. Its same-goroutine check is built in, and it plays the role of RELAY's "same entry" filter.
-- **Less pruning.** RELAY keeps only accesses reachable from globals or formals. Chronos keeps accesses to local allocations and relies on the alias grouping to discard non-conflicting ones.
+- **Keine symbolische Substitution.** RELAY schreibt Zugriffe des Aufgerufenen in Form der tatsächlichen Argumente des Aufrufers um. Chronos behält die SSA-Werte des Aufgerufenen bei und löst Aliase erst am Ende auf, mit einer Points-to-Analyse über das geladene Programm. Bei einem Mutex in einem Strukturfeld identifiziert Chronos den Lock über die Quellposition der Felddeklaration; für andere Werte wird die SSA-Quellposition verwendet. Es bildet also keinen symbolischen Pfad wie `d->priv->lock`. Dadurch können Mutex-Felder desselben Typs in verschiedenen Objekten als derselbe Lock behandelt werden.
+- **Top-down von `main`.** RELAY verarbeitet den Aufrufgraphen bottom-up und kann ihn parallelisieren. Chronos startet bei `main` und cacht jede Funktion beim ersten Aufruf. Der Cache ist ein Memo, keine Zusammenfassung, die in bottom-up Reihenfolge aufgebaut wird.
+- **Andere Alias-Analyse.** RELAY verwendet die flussinsensitive, unifikationsbasierte Analyse nach Steensgaard, die nahezu linear ist. Chronos verwendet eine inklusionsbasierte Analyse im Stil von Andersen, die präziser, aber teurer ist.
+- **Nebenläufigkeit über Vektoruhren.** RELAY vergleicht Paare von Thread-Einstiegspunkten. Chronos gibt jeder Goroutine eine Vektoruhr, die bei der `go`-Anweisung vom Elternteil kopiert wird.
+- **Keine heuristischen Nachfilter.** RELAY nutzt heuristische Filter, um wahrscheinliche False Positives zu entfernen (siehe unten). Chronos hat keine vergleichbaren Qualitätsfilter nach der Analyse; es unterdrückt aber doppelte Meldungen und prüft unter anderem auf Zugriffe auf unterschiedliche Strukturfelder.
+- **Weniger Vorfilterung.** RELAY behält nur Zugriffe, die von globalen Variablen oder Formalparametern erreichbar sind. Chronos behält Zugriffe auf lokale Allokationen und verlässt sich darauf, dass die Alias-Gruppierung nicht konfliktierende Zugriffe verwirft.
 
-### What the RELAY paper shows
+### Was das RELAY-Paper zeigt
 
-- Relative locksets and summaries are what make the analysis modular and scalable.
-- Its results are not fully sound. The paper names four sources of unsoundness: inline assembly is ignored, pointer arithmetic is handled imperfectly, function pointers are resolved with a per-file alias analysis, and the post-hoc filters can remove real races.
-- Its warnings are noisy: 5022 on the Linux kernel. Heuristic filters reduced them to 161, of which 25 of 31 sampled were real races. The paper's false-positive categories are initialization, unlikely aliasing, unsharing, re-entrant locks, non-parallel threads, and conditional locking.
-- Analysis time dropped from 72 hours on one machine to 5 hours when the bottom-up work was parallelized.
+- Relative Locksets und Zusammenfassungen machen die Analyse modular und skalierbar.
+- Die Ergebnisse sind nicht vollständig sound. Das Paper nennt vier Quellen der Unsoundness: Inline-Assembler wird ignoriert, Zeigerarithmetik wird nur unvollständig behandelt, Funktionszeiger werden mit einer Alias-Analyse pro Datei aufgelöst, und die nachträglichen Filter können echte Races entfernen.
+- Die Warnungen sind verrauscht: 5022 auf dem Linux-Kernel. Heuristische Filter reduzierten sie auf 161, davon waren 25 von 31 untersuchten echte Races. Die False-Positive-Kategorien des Papers sind Initialisierung, unwahrscheinliches Aliasing, Unsharing, rekursive Locks, nicht parallele Threads und bedingtes Locking.
+- Die Analysezeit sank von 72 Stunden auf einem Rechner auf 5 Stunden, als die bottom-up-Arbeit parallelisiert wurde.
 
-Chronos shares the relative-lockset and summary design. It does not share the symbolic execution, the parallel bottom-up pass, or the filters. Summaries also do not supply synchronization semantics: RELAY models lock and unlock only. Channels and `sync.WaitGroup` need their own happens-before rules, which neither tool has in full.
+Chronos teilt das Design aus relativen Locksets und Zusammenfassungen. Nicht geteilt werden die symbolische Ausführung, der parallele bottom-up-Durchlauf und die Filter. RELAY ist ein lockbasierter C-Analyzer und modelliert keine Go-Channels oder `sync.WaitGroup`; Chronos unterstützt diese Synchronisationsregeln ebenfalls nicht.
 
-## Limitations
+## Grenzen
 
-These come from the code and from our tests ([Stress tests](Chronos-Stresstests.md), [Evaluation](Bewertung-FP-FN.md)):
+Diese stammen aus dem Code und aus unseren Tests ([Stresstests](Chronos-Stresstests.md), [Bewertung](Bewertung-FP-FN.md)):
 
-- **Channels, `sync.WaitGroup`, `once`, `cond`, and `atomic`** are not modeled. This causes the false positives in our channel and WaitGroup examples.
-- **Only `sync.Mutex` is recognized.** `sync.RWMutex` is not.
-- **Unresolved goroutine targets.** A `go f()` where `f` comes from a channel is not resolved, so races inside it are missed (`chan-missed`). A closure literal is followed (`chan-control`).
-- **Vector clocks never join.** `VectorClock.MergeClocks` is defined but never called, so no ordering is added across goroutines.
-- **Lockset intersection bug.** In `domain/Lockset.go`, `intersect` does not reset its `found` flag between iterations. After the first match, later locks are not removed. A lock that one branch does not hold can therefore survive a merge, which can hide real races. A test showed intersecting `{1, 2, 3}` with `{1}` leaves three keys.
-- **Cache keyed by signature.** `functionsCache` uses `*types.Signature` as the key, not the function.
-- **Benchmark coverage.** The README reports 244 of 403 (60.5%) of the Go race-test cases.
+- **Channel- und `sync.WaitGroup`-Synchronisation, `sync.Once`, Condition Variables und Atomics** werden nicht als Synchronisation modelliert. Das verursacht die False Positives in unseren Channel- und WaitGroup-Beispielen.
+- **Nur `sync.Mutex` wird erkannt.** `sync.RWMutex` nicht.
+- **Nicht aufgelöste Goroutine-Ziele.** Ein `go f()`, bei dem `f` aus einem Channel stammt, wird nicht aufgelöst, deshalb werden Races in `f` übersehen (`chan-missed`). Ein Closure-Literal wird verfolgt (`chan-control`).
+- **Lock-Identität über Felddeklarationen.** Mutex-Felder werden anhand der Position ihrer Deklaration identifiziert, nicht anhand der konkreten Objektinstanz. Gleichnamige Felder desselben Typs können deshalb als gemeinsamer Lock gelten; dadurch kann ein Race fälschlich als geschützt eingestuft und übersehen werden.
+- **Vektoruhren werden nicht zusammengeführt.** `VectorClock.MergeClocks` ist definiert, wird aber nie aufgerufen. Chronos übernimmt beim Start einer Goroutine zwar die Vektoruhr des Elternteils, fügt aber keine Ordnung aus späteren Synchronisationsereignissen wie `WaitGroup` oder Channels hinzu.
+- **Fehler beim Lockset-Schnitt.** In `domain/Lockset.go` setzt `intersect` sein `found`-Flag zwischen den Iterationen nicht zurück. Nach dem ersten Treffer werden spätere Locks nicht mehr zuverlässig entfernt. Ein Lock, den ein Zweig nicht hält, kann so einen Merge überleben und echte Races verbergen. Beim Schnitt von `{1, 2, 3}` mit `{1}` hängt die Zahl der verbleibenden Schlüssel wegen der nicht festgelegten Map-Iterierungsreihenfolge davon ab, welcher Schlüssel zuerst durchlaufen wird.
+- **Cache mit Signatur als Schlüssel.** `functionsCache` verwendet `*types.Signature` als Schlüssel, nicht die Funktion.
+- **Abdeckung der Benchmarks.** Die README nennt 244 von 403 (60,5 %) der Go-Race-Testfälle.
 
-## Pointers into this repository
+## Zeiger in dieses Repository
 
-- Entry point and pipeline: [`chronos/cmd/chronos/main.go`](../chronos/cmd/chronos/main.go), [`chronos/ssaUtils/Functions.go`](../chronos/ssaUtils/Functions.go), [`chronos/ssaUtils/CFG.go`](../chronos/ssaUtils/CFG.go)
-- Locksets and accesses: [`chronos/domain/Lockset.go`](../chronos/domain/Lockset.go), [`chronos/domain/BlockState.go`](../chronos/domain/BlockState.go), [`chronos/domain/GuardedAccess.go`](../chronos/domain/GuardedAccess.go), [`chronos/domain/FunctionState.go`](../chronos/domain/FunctionState.go)
-- Alias analysis and reporting: [`chronos/pointerAnalysis/PointerAnalysis.go`](../chronos/pointerAnalysis/PointerAnalysis.go), [`chronos/output/warnings.go`](../chronos/output/warnings.go)
-- Supported and unsupported features: [`chronos/README.md`](../chronos/README.md)
-- Our test results: [Stress tests](Chronos-Stresstests.md), [Evaluation](Bewertung-FP-FN.md). RELAY analysis: [RELAY](RELAY-Analyse.md). Generated report: [`chronos-report.md`](../chronos-report.md)
+- Einstiegspunkt und Pipeline: [`chronos/cmd/chronos/main.go`](../chronos/cmd/chronos/main.go), [`chronos/ssaUtils/Functions.go`](../chronos/ssaUtils/Functions.go), [`chronos/ssaUtils/CFG.go`](../chronos/ssaUtils/CFG.go)
+- Locksets und Zugriffe: [`chronos/domain/Lockset.go`](../chronos/domain/Lockset.go), [`chronos/domain/BlockState.go`](../chronos/domain/BlockState.go), [`chronos/domain/GuardedAccess.go`](../chronos/domain/GuardedAccess.go), [`chronos/domain/FunctionState.go`](../chronos/domain/FunctionState.go)
+- Alias-Analyse und Meldung: [`chronos/pointerAnalysis/PointerAnalysis.go`](../chronos/pointerAnalysis/PointerAnalysis.go), [`chronos/output/warnings.go`](../chronos/output/warnings.go)
+- Unterstützte und nicht unterstützte Features: [`chronos/README.md`](../chronos/README.md)
+- Unsere Testergebnisse: [Stresstests](Chronos-Stresstests.md), [Bewertung](Bewertung-FP-FN.md). RELAY-Analyse: [RELAY](RELAY-Analyse.md). Generierter Bericht: [`chronos-report.md`](../chronos-report.md)

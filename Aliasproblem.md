@@ -119,8 +119,8 @@ Die Überapproximation ist sicher, weil keine echten Ziele verloren gehen. Sie e
 
 - Die Analyse ist präziser als eine Steensgaard-Analyse. Jeder Zeiger bekommt eine eigene Menge `pts(...)`, statt eine Klasse mit anderen Zeigern zu teilen.
 - Die Analyse ist feldsensitiv: `x.value` und `x.mu` bekommen getrennte Mengen.
-- Laut Dokumentation ist sie für reines Go ohne `reflect` und `unsafe` vollständig: Ist ein Zeiger in einer möglichen Ausführung auf ein Objekt gerichtet, wird das gemeldet. Chronos aktiviert die `reflect`-Modellierung nicht, `reflect` wird also ignoriert.
-- Funktionen mit einem einzigen Block, höchstens 10 Instruktionen und ohne Aufrufe werden pro Aufrufstelle neu analysiert (`shouldUseContext` in `go/pointer/gen.go`). Dazu kommen Intrinsics und synthetische Wrapper. Im Test `alias-ctx` liefert `id(t0)` deshalb `{line 15}` und `id(t1)` `{line 16}`, obwohl `id` nur einmal im Programm steht.
+- Die Dokumentation des Pakets `go/pointer` nennt die Points-to-Analyse für reine Go-Programme ohne `reflect` und `unsafe.Pointer` sound. Das ist eine Aussage über die Zeigerziele im unterstützten Modell, nicht über die Vollständigkeit des gesamten Chronos-Detektors: Chronos erfasst nur die von ihm unterstützten Zugriffe und modelliert `reflect` nicht.
+- Die Analyse ist überwiegend kontextinsensitiv. Laut `shouldUseContext` in `go/pointer/gen.go` werden Intrinsics, synthetische Wrapper und Funktionen mit einem Block und höchstens 10 Instruktionen kontextsensitiv behandelt, sofern sie keine nicht eingebauten Funktionsaufrufe enthalten. Im Test `alias-ctx` liefert `id(t0)` deshalb `{line 15}` und `id(t1)` `{line 16}`, obwohl `id` nur einmal im Programm steht.
 - Zeiger werden über Funktionsgrenzen hinweg verfolgt (README: "Detects races on pointers passed around the program").
 
 **Schwächen:**
@@ -128,14 +128,14 @@ Die Überapproximation ist sicher, weil keine echten Ziele verloren gehen. Sie e
 - Die Analyse ist flussinsensitiv. Die Reihenfolge der Zuweisungen wird nicht berücksichtigt, wie das Beispiel zeigt.
 - Größere Funktionen werden nur einmal analysiert (laut `doc.go` der Pointer-Analyse). Werte aus verschiedenen Aufrufern fließen dann in denselben Parameter zusammen, wie `q` im Beispiel.
 - Die Gruppierung läuft über die Allokationsstellen im Quellcode. Zwei Zugriffe landen gemeinsam in einer Gruppe, sobald ihre `pts` sich überschneiden.
-- Es gibt keine Heuristiken für Aliasing. Der einzige Filter `FilterDuplicates` entfernt nur doppelte Meldungen.
-- Die False Negatives von Chronos entstehen laut Testbeschreibung nicht durch das Aliasing, weil die Analyse sound ist. Der Test `chan-missed` zeigt ein Race, das Chronos übersieht, weil es `go f()` auf einem Funktionswert aus einem Channel nicht verfolgt.
+- Es gibt keine heuristischen Alias-Nachfilter wie RELAYs "Large Points-To Reps". `FilterDuplicates` entfernt doppelte Meldungen; zusätzlich schließt `FilterStructs` Zugriffe auf unterschiedliche Strukturfelder als Konfliktpaar aus.
+- Der konkrete False Negative im Test `chan-missed` entsteht dadurch, dass Chronos das Ziel von `go f()` nicht auflöst, wenn `f` als Wert aus einem Channel kommt. Das zeigt eine Grenze bei der Ermittlung des Goroutine-Ziels; daraus folgt nicht, dass alle False Negatives von Chronos grundsätzlich nichts mit Aliasing zu tun haben.
 
 ---
 
 ## RELAY
 
-RELAY löst das Aliasproblem zweistufig: zuerst grob und global, dann präzise pro Funktion. Die Stellen sind im Paper in Abschnitt 3.1 und 3.4 beschrieben.
+RELAY kombiniert eine globale, flussinsensitive Points-to-Analyse mit einer symbolischen Analyse pro Funktion. Die symbolische Analyse drückt lokale Werte in Begriffen der Formalparameter und Globals aus; sie verfeinert den Aufrufkontext, macht die Alias-Analyse aber nicht vollständig präzise. Die Schritte sind im Paper in Abschnitt 3.1 und 3.4 beschrieben.
 
 **1. Vorab-Analyse:** RELAY führt eine **flussinsensitive Points-to-Analyse nach Steensgaard** aus [26]. Zuweisungen vereinigen die Klassen der beteiligten Zeiger, die Richtung der Zuweisung spielt keine Rolle. Jeder Lvalue bekommt dabei einen **Repräsentantenknoten**. Zwei Lvalues können gleich sein (`mayEqual`), wenn ihre Repräsentanten übereinstimmen.
 
@@ -143,13 +143,16 @@ RELAY löst das Aliasproblem zweistufig: zuerst grob und global, dann präzise p
 
 **3. Einsetzen beim Aufruf (Abschnitt 3.3, Figur 5 und 6):** Die Zusammenfassung einer Funktion wird beim Aufruf mit den **echten Argumenten** ersetzt (`rebind`). Ein Zugriff wird nur übernommen, wenn er von Globals oder Formalen des Aufrufers aus erreichbar ist (`isAccessible`).
 
-**4. Thread-Escape (Abschnitt 3.1):** Speicherstellen, die andere Threads erreichen können, werden nach jedem Aufruf auf ⊤ ("beliebiger Wert") gesetzt. Nur nicht entkommende lokale Variablen werden genau verfolgt.
+**4. Thread-Escape (Abschnitt 3.1):** Speicherstellen, die andere Threads erreichen können, werden nach jeder Anwendung der symbolischen Flow-Funktion auf ⊤ ("beliebiger Wert") gesetzt. Nur nicht entkommende lokale Variablen werden genau verfolgt.
 
-**Quellen der Unsoundheit (Abschnitt 1 und 4.2):**
+**Im Paper genannte Quellen der Unsoundheit (Abschnitt 1 und 4.2):**
 
 - Funktionszeiger werden durch eine **dateiweise** Alias-Analyse optimistisch aufgelöst.
-- Die Points-to-Analyse ist **flussinsensitiv, feldinsensitiv und arithmetikinsensitiv**.
-- Ein "Blob"-Repräsentant fasst über 10.000 Objekte zusammen. Aliasmeldungen darauf sind meist False Positives.
+- Zeigerarithmetik wird in Randfällen nicht korrekt behandelt.
+- Lese- und Schreibzugriffe in Assemblerblöcken werden ignoriert.
+- Die nachträglichen syntaktischen Filter sind unsound und können echte Races verwerfen.
+
+**Ungenauigkeiten, die vor allem False Positives verursachen:** Die Alias-Analyse ist fluss-, feld- und arithmetikinsensitiv. Ein "Blob"-Repräsentant fasst über 10.000 Objekte zusammen; Warnungen durch solche groben Aliasgruppen sind häufig False Positives. Diese Überapproximationen sind nicht mit den oben genannten Ursachen für übersehene Races gleichzusetzen.
 
 **Filter (Abschnitt 4.3):** Der Filter "Large Points-To Reps" verwirft Warnungen, deren Lvalues Repräsentanten mit mehr als k = 1 Lvalues haben. Er ist bewusst unsound.
 
@@ -188,7 +191,7 @@ Zur Laufzeit gibt es **kein echtes Race**, weil G1 auf A und G2 auf B schreibt.
 1. Steensgaard vereinigt `x`, `p` und `y` in **einer** Klasse. Nach `p = y` gehören A und B zum selben Repräsentanten.
 2. Die Parameter `q` in `write` erhalten `p` als Argument. Auch sie liegen in derselben Klasse.
 3. Beide Zugriffe `q.value` haben damit denselben Repräsentantenknoten. `mayEqual` ist wahr.
-4. Der Alias führt zu einer Warnung. Ob sie gemeldet wird, hängt danach vom Lockset-Vergleich ab, der hier nicht Thema ist. In diesem Beispiel ist das Ergebnis eine **Warnung (False Positive)**.
+4. Damit wäre das Paar nach dem im Paper beschriebenen Alias- und Lockset-Kriterium ein Warnkandidat, sofern beide Zugriffe als Zugriffe verschiedener Thread-Einstiegspunkte in die Analyse eingehen. Das ist keine bestätigte RELAY-Ausgabe für dieses Go-Programm: RELAY wurde hier nicht ausgeführt, und die Behandlung von Go-Goroutine-Starts lässt sich aus dem Paper nicht ableiten.
 
 **Nicht geprüft:** RELAY ist in diesem Projekt nicht implementiert, die Schritte sind aus dem Paper abgeleitet. Wie RELAY Argumente bei Thread-Starts behandelt, wird im Paper nicht im Detail beschrieben.
 

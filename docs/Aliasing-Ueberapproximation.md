@@ -28,12 +28,12 @@ p.v = 1   // Schreibzugriff auf {A, B}
 
 Ein einzelner Zugriff reicht nicht für eine Meldung. Chronos prüft Paare innerhalb einer Gruppe. Eine Meldung entsteht erst, wenn in derselben Gruppe ein zweiter Zugriff liegt, der mindestens ein Schreibzugriff ist, aus einer nebenläufigen Goroutine stammt und keinen gemeinsamen Lock hält.
 
-Angenommen, ein zweiter Zugriff schreibt in einer anderen Goroutine über `a` auf A, ohne Lock. Dann vergleicht Chronos beide Zugriffe in der Gruppe A und meldet ein Race. In der Laufzeit ist aber vielleicht nur `cond == false` möglich, oder die Goroutinen laufen nie gleichzeitig auf A. Der Verdacht ist dann ein **False Positive**.
+Angenommen, ein zweiter Zugriff schreibt in einer anderen Goroutine über `a` auf A, ohne Lock. Dann vergleicht Chronos beide Zugriffe in der Gruppe A und meldet einen Race-Kandidaten. Das ist nur dann ein **False Positive**, wenn zur Laufzeit ausgeschlossen ist, dass beide Zugriffe gleichzeitig dieselbe Speicherstelle treffen, etwa weil die nötigen Kontrollflussbedingungen unvereinbar sind.
 
 > Die Analyse ignoriert die Reihenfolge und verbindet alle Ziele, die `p` jemals hatte. Ein Zugriff, der in Wirklichkeit nur auf A geht, wird deshalb mit einem Zugriff auf B verglichen, falls beide in derselben Gruppe landen. So entsteht ein Race-Verdacht, den es zur Laufzeit nicht geben muss.
 
 ## Einordnung
 
-- Das ist eine Überapproximation: Die Analyse liefert immer eine Obermenge der möglichen Ziele. Dadurch gehen echte Races nicht verloren, aber es kommen zusätzliche Meldungen hinzu.
+- Das ist eine Überapproximation: Die Analyse soll keine möglichen Zeigerziele auslassen und kann zusätzliche Ziele einbeziehen. Das verhindert aber nicht alle False Negatives des gesamten Werkzeugs; Chronos kann zum Beispiel ein Goroutine-Ziel übersehen, wie `chan-missed` zeigt.
 - Die gleiche Ursache steckt im Beispiel [alias-fp](../src/github.com/seminar/alias-fp/main.go) mit einer Funktion `write`, die von zwei Goroutinen mit unterschiedlichen Zeigern aufgerufen wird. Dort ist der Effekt im Ergebnis der Points-to-Analyse messbar.
 - RELAY verwendet eine noch gröbere Analyse nach Steensgaard, bei der ganze Klassen zusammenfallen. Der Vergleich steht im Abschnitt [Bezug zwischen Chronos und RELAY](../README.md#bezug-zwischen-chronos-und-relay).

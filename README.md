@@ -4,16 +4,13 @@ Diese Ausarbeitung beantwortet die Aufgabenstellung des Seminars "Deadlock and d
 
 ## Einstieg
 
-- Nebenläufige Programme sind schwer zu testen
-- Ein Data Race tritt nur bei bestimmter Reihenfolge auf
-- Der Test läuft grün, der Fehler kommt erst in der Produktion
+- Warum Data Races in Tests leicht unentdeckt bleiben
+- Was ein Data Race ist und wie Locksets bei seiner Erkennung helfen
+- Wie Chronos ein konkretes Go-Beispiel analysiert
+- Welche False Positives und False Negatives dabei auftreten können
+- Was RELAY anders macht und wie sich die Ansätze unterscheiden
 
-- Heute: **Chronos** (statisches Race-Tool für Go)
-- Ein Beispiel, Schritt für Schritt durchgespielt
-- Wo Chronos sich irrt
-- Vergleich mit dem RELAY-Paper (große C-Programme)
-
-## Dynamic vs. Static
+## Statische vs. dynamische Analyse
 
 | Dynamisch | Statisch |
 | --- | --- |
@@ -22,6 +19,14 @@ Diese Ausarbeitung beantwortet die Aufgabenstellung des Seminars "Deadlock and d
 | Verpasst ungetestete Abläufe | Muss approximieren und liefert daher mögliche Fehlmeldungen |
 
 **Trade-off:** Laufzeitabdeckung gegen Analyse-Ungenauigkeit.
+
+## Was ist ein Data Race?
+
+Zwei Goroutines (nebenläufige Go-Ausführungen) greifen auf dieselbe
+Speicherstelle zu, und:
+
+- mindestens ein Zugriff ist ein **Schreibzugriff**
+- die Zugriffe sind **nicht ausreichend synchronisiert**
 
 ## Beispiel: `mutex-race`
 ```go
@@ -59,37 +64,43 @@ func main() {
 }
 ```
 
-Die Einrichtung des Werkzeugs wird im Artikel [Chronos einrichten und erste Tests](docs/Chronos-Einrichtung.md) beschrieben, die Stresstests im Artikel [Stresstests: Grenzen von Chronos](docs/Chronos-Stresstests.md).
+Mit Chronos lässt sich dieses Beispiel direkt prüfen und liefert die Warnung für den unsynchronisierten Zugriff in `Reset`.
 
-## Was ist ein Data Race?
-
-Zwei Goroutines (nebenläufige Go-Ausführungen) greifen auf dieselbe
-Speicherstelle zu, und:
-
-- mindestens ein Zugriff ist ein **Schreibzugriff**
-- die Zugriffe sind **nicht ausreichend synchronisiert**
+Mehr zur Inbetriebnahme von Chronos und den ersten Testläufen steht im Artikel [Chronos einrichten und erste Tests](docs/Chronos-Einrichtung.md). Wie sich Chronos an schwierigen Programmen verhält, zeigt der Artikel [Stresstests: Grenzen von Chronos](docs/Chronos-Stresstests.md).
 
 ## Locksets: Relevanz für Data Races
 
 Ein **Lockset** ist die Menge der Locks, die beim Speicherzugriff gehalten
 werden.
 
-- `Increment`: write `c.value` mit Lockset `{c.mu}` (G1)
-- `Reset`: write `c.value` mit Lockset `{}` (G2)
+Chronos leitet das Lockset aus dem Programmtext ab: Zu Beginn ist die Menge leer. `Lock` fügt den Lock hinzu, `Unlock` entfernt ihn. Bei `Increment` wird `c.mu` vor dem Zugriff erworben; bei `Reset` fehlt das Lock:
 
-Ein Race ist nur möglich, wenn alle vier Bedingungen gelten:
+```go
+func (c *Counter) Increment() {
+	c.mu.Lock()       // Lockset: {} → {c.mu}
+	c.value++         // write c.value, Lockset {c.mu} (G1)
+	c.mu.Unlock()     // Lockset: {c.mu} → {}
+}
+
+func (c *Counter) Reset() {
+	c.value = 0       // write c.value, Lockset {} (G2) <- BUG
+}
+```
+
+Damit hat G1 beim Zugriff auf `c.value` das Lockset `{c.mu}`, G2 dagegen `{}`.
+
+Chronos meldet mit seinem Lockset-Modell einen möglichen Konflikt, wenn alle vier Bedingungen erfüllt sind:
 
 | Bedingung | Im Beispiel |
 | --- | --- |
 | Gleiche Speicherstelle (Aliasing) | `c.value` in beiden Goroutines |
 | Mindestens ein Schreibzugriff | `c.value++` und `c.value = 0` |
 | Nebenläufig: keine Reihenfolge zwischen den Zugriffen | G1 und G2 sind nicht geordnet |
-| Kein gemeinsamer Lock: Schnitt der Locksets leer | `{c.mu} ∩ {} = ∅` |
+| Kein gemeinsamer erkannter Lock: Schnitt der Locksets leer | `{c.mu} ∩ {} = ∅` |
 
-> Disjunkte Locksets sind ein **Hinweis auf ein mögliches Race**, kein Beweis.
-> Ein gemeinsamer Lock auf beiden Seiten schützt dagegen den Zugriff.
+> Disjunkte Locksets sind ein **Hinweis auf einen möglichen Konflikt**, kein Beweis für ein Race: Andere Synchronisation kann Zugriffe trotzdem ordnen. Ein gemeinsamer, korrekt verwendeter Mutex schützt dagegen beide Zugriffe.
 
-Die Erfassung der Locksets durch Chronos wird in [docs/chronos.md](docs/chronos.md#how-chronos-works) (Schritt 3 der Analysepipeline) beschrieben.
+Wie Chronos die Locksets im Analyseablauf weiterverarbeitet, steht in [docs/chronos.md](docs/chronos.md#wie-chronos-funktioniert).
 
 ## Chronos am Beispiel
 
@@ -156,9 +167,56 @@ Potential race condition:
 
 > Chronos meldet **Kandidaten**, keinen Beweis für einen konkreten fehlerhaften Lauf.
 
+Aliasing, also die Frage, welche Zeiger auf dasselbe Objekt zeigen, ist dabei eine zentrale Herausforderung. Mehr dazu im Abschnitt [Aliasanalyse](#aliasanalyse-andersen-vs-steensgaard). Der vollständige Analyseablauf steht in [docs/chronos.md](docs/chronos.md#wie-chronos-funktioniert); ein Fehlalarm-Beispiel zur Andersen-Analyse wird in [Aliasing: Wie die Andersen-Analyse einen Fehlalarm erzeugt](docs/Aliasing-Ueberapproximation.md) genauer erklärt.
+
+## Aliasanalyse: Andersen vs. Steensgaard
+
+Ein Race existiert nur, wenn beide Zugriffe **dieselbe Speicherstelle** treffen. Statisch wissen wir aber nicht immer, ob zwei Zeiger auf dasselbe Objekt zeigen. Beispiel:
+
+```go
+a := &X{} // Objekt A
+b := &X{} // Objekt B
+
+p := a    // p zeigt auf A
+if cond {
+	p = b // oder p zeigt auf B
+}
+p.v = 1   // auf welches Objekt wird geschrieben?
+```
+
+Chronos nutzt `golang.org/x/tools/go/pointer`, das eine Points-to-Analyse im Stil von Andersen implementiert. Jeder Zeiger hat eine eigene Objektmenge; `pts(p)` bezeichnet die Menge der Objekte, auf die `p` zeigen kann. Bei einer Zuweisung `y = x` wächst `pts(y)` um die Objekte aus `pts(x)`. Die Mengen wachsen nur, und die Reihenfolge der Zuweisungen wird ignoriert.
+
+Im Beispiel ergibt sich:
+
+```go
+a := &X{} // a: {A}
+b := &X{} // b: {B}
+
+p := a    // p: {A}
+if cond {
+	p = b // p: {A, B}; die frühere Zuweisung bleibt berücksichtigt
+}
+p.v = 1   // möglicher Zugriff auf {A, B}
+          // a und b bleiben getrennt: {A} und {B}
+```
+
+Der Schreibzugriff wird den Gruppen für A und B zugeordnet. Die Menge beschreibt mögliche Ziele, nicht das tatsächliche Ziel an einem bestimmten Programmpunkt. Diese Überapproximation allein beweist noch keinen False Positive: Dazu braucht es etwa einen weiteren Zugriff auf B. Wenn dieser nur unter Kontrollflussbedingungen auftritt, die sich mit `p` als A ausschließen, die Analyse diese Bedingungen aber nicht erhält, kann sie die Zugriffe trotzdem vergleichen. Obwohl sie zur Laufzeit nie dieselbe Speicherstelle treffen, entsteht so ein **False Positive**.
+
+- **Andersen-Analyse** (inklusionsbasiert, von Chronos verwendet): Es gilt `pts(y) ⊇ pts(x)`. Jeder Zeiger behält seine eigene Menge, und die Mengen wachsen nur. Das ist meist präziser, aber aufwendiger. Im Beispiel gilt nach der Verzweigung `pts(p) = {A, B}`.
+- **Steensgaard-Analyse** (unifikationsbasiert, von RELAY verwendet): `x` und `y` werden zu einer gemeinsamen Klasse vereinigt. Alle Zeiger der Klasse teilen sich dieselbe Menge. Das ist sehr schnell (fast linear), aber gröber. Im Beispiel landen `a`, `p` und `b` in einer Klasse, und beide Objekte gehören zum selben Repräsentanten.
+
+Beide Verfahren sind flussinsensitiv: Sie berücksichtigen nicht die genaue Reihenfolge der Zuweisungen. Chronos gruppiert Zugriffe nach den Objekten in ihren Points-to-Mengen und prüft innerhalb jeder Gruppe Zugriffspaare: mindestens ein Schreibzugriff, möglicherweise nebenläufig und ohne gemeinsamen Lock. Mehr Details und weitere Beispiele stehen im Artikel [Aliasproblem](Aliasproblem.md).
+
 ## Grenzen von Chronos: False Positives und False Negatives
 
-Die dokumentierten Einschränkungen des Werkzeugs sind in [docs/chronos.md](docs/chronos.md#limitations) zusammengestellt. Die zugehörigen Testläufe zu False Positives und False Negatives finden sich im Artikel [Stresstests: Grenzen von Chronos](docs/Chronos-Stresstests.md), ihre Einordnung im Artikel [Bewertung: False Positives, False Negatives und Einordnung](docs/Bewertung-FP-FN.md).
+Eine statische Analyse approximiert das Programmverhalten. Dabei sind zwei Arten von Fehlern möglich:
+
+- **False Positive (Fehlalarm):** Das Tool meldet ein Race, das im Programm in Wirklichkeit nicht vorkommt.
+- **False Negative (übersehenes Race):** Ein echtes Race wird vom Tool nicht gemeldet.
+
+Bei Chronos können False Positives entstehen, wenn Aliase ungenau bestimmt oder Synchronisationsmechanismen nicht berücksichtigt werden. Channels und WaitGroups werden nicht als Synchronisation modelliert; `sync.RWMutex` wird ebenfalls nicht erkannt. Ein False Negative kann auftreten, wenn Chronos das Ziel einer Goroutine nicht auflösen kann, etwa bei `go f()`, wenn `f` als Funktionswert aus einem Channel kommt.
+
+Die vollständige Liste der dokumentierten Einschränkungen steht in [docs/chronos.md](docs/chronos.md#grenzen). Die Testläufe dazu sind im Artikel [Stresstests: Grenzen von Chronos](docs/Chronos-Stresstests.md) beschrieben, ihre Einordnung im Artikel [Bewertung: False Positives, False Negatives und Einordnung](docs/Bewertung-FP-FN.md).
 
 ### False Positive
 
@@ -222,7 +280,7 @@ No data races found
 
 ## RELAY am selben Beispiel
 
-Eine zusammenfassende Analyse des RELAY-Papers, die den Fokus auf die Konstruktion der Funktionszusammenfassungen legt, findet sich im Artikel [RELAY: Zusammenfassungen für skalierbare Race-Erkennung](docs/RELAY-Analyse.md).
+RELAY ist kein Go-Werkzeug, sondern ein im Paper beschriebener statischer Race-Detektor für C. Das folgende Beispiel überträgt die Grundidee der Funktionszusammenfassungen sinngemäß auf `mutex-race`; es zeigt also, wie RELAYs Verfahren die Zugriffe einordnen würde, nicht die Ausgabe eines Laufs von RELAY.
 
 RELAY analysiert große C-Programme (Linux, ca. 4,5 Mio. Zeilen) skalierbar.
 Kernidee sind **relative Locksets** `(L+, L−)` relativ zum Funktionseintritt:
@@ -234,7 +292,7 @@ Eine **Funktionszusammenfassung** beschreibt Zugriffe und Lock-Wirkung relativ
 zu den Parametern. Sie wird beim Aufruf mit den echten Argumenten eingesetzt,
 statt die Funktion für jeden Aufrufer neu zu analysieren.
 
-Sinngemäß nach dem Paper-Verfahren, angewendet auf `mutex-race`:
+Auf `mutex-race` übertragen ergibt sich sinngemäß:
 
 ```go
 func (c *Counter) Increment() {
@@ -259,13 +317,17 @@ wiederverwenden, an der `Increment` aufgerufen wird, ohne die Funktion neu zu an
 > Warnungen. Erst nach heuristischen Filtern blieben 161, davon waren in der
 > untersuchten Stichprobe 25 von 31 echte Races.
 
+Eine zusammenfassende Analyse des RELAY-Papers, die den Fokus auf die Konstruktion der Funktionszusammenfassungen legt, steht im Artikel [RELAY: Zusammenfassungen für skalierbare Race-Erkennung](docs/RELAY-Analyse.md).
+
 ## Bezug zwischen Chronos und RELAY
 
 Chronos nennt das RELAY-Paper in seiner README unter den Credits. Die Konzepte
 (relative Locksets, Zusammenfassungen) sind im Code erkennbar, die Umsetzung
 unterscheidet sich aber.
 
-Eine systematische Gegenüberstellung beider Ansätze bietet [docs/chronos.md](docs/chronos.md#where-chronos-differs-from-relay). Die Unterschiede in der Alias-Analyse werden in [Aliasproblem](Aliasproblem.md) behandelt.
+Die Tabelle zeigt die wichtigsten Gemeinsamkeiten und Unterschiede. Chronos übernimmt die Idee der relativen Locksets, setzt aber die Parameter nicht um und arbeitet vom `main`-Einstieg aus statt bottom-up. Die Unterschiede in der Alias-Analyse (Andersen gegen Steensgaard) stehen im Abschnitt [Aliasanalyse](#aliasanalyse-andersen-vs-steensgaard).
+
+Eine systematische Gegenüberstellung beider Ansätze steht in [docs/chronos.md](docs/chronos.md#wo-chronos-von-relay-abweicht). Die Alias-Unterschiede sind im Artikel [Aliasproblem](Aliasproblem.md) ausgeführt.
 
 | Gemeinsam | Unterschied |
 | --- | --- |
@@ -275,12 +337,13 @@ Eine systematische Gegenüberstellung beider Ansätze bietet [docs/chronos.md](d
 
 ## Fazit
 
-Eine Bewertung der Ergebnisse im Gesamtzusammenhang findet sich im Artikel [Bewertung: False Positives, False Negatives und Einordnung](docs/Bewertung-FP-FN.md#gesamtbewertung).
-
 - **Locksets:** Ein gemeinsamer Lock schützt einen Zugriff. Disjunkte Locksets sind ein Hinweis, kein Beweis.
-- **Chronos:** Findet einfache Mutex-Races. Kanäle und WaitGroups werden nicht als Synchronisation modelliert, daraus entstehen False Positives und False Negatives.
+- **Chronos:** Findet das gezeigte Mutex-Race. Weil Channels und WaitGroups nicht als Synchronisation modelliert werden, entstehen False Positives; nicht aufgelöste Goroutine-Ziele wie `go f()` können zu False Negatives führen.
+- **Aliasing:** Die Analyse muss mögliche gemeinsame Speicherziele abschätzen. Chronos nutzt Andersen, RELAY Steensgaard; beide approximieren, aber mit unterschiedlicher Präzision.
 - **RELAY:** Zeigt mit relativen Locksets und Zusammenfassungen, wie sich große Analysen skalierbar machen lassen. Die Analyse ist nicht vollständig sound.
-- **Static vs. dynamic:** Ein Trade-off zwischen Laufzeitabdeckung und Analyse-Ungenauigkeit.
+- **Statisch vs. dynamisch:** Ein Trade-off zwischen Laufzeitabdeckung und Analyse-Ungenauigkeit.
+
+Eine ausführliche Bewertung der Ergebnisse im Gesamtzusammenhang steht im Artikel [Bewertung: False Positives, False Negatives und Einordnung](docs/Bewertung-FP-FN.md#gesamtbewertung).
 
 ## Quellen
 
