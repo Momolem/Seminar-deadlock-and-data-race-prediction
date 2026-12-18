@@ -1,6 +1,6 @@
 # Chronos einrichten und erste Tests
 
-> Zur Übersicht: [Beispiel mutex-race](../README.md#beispiel-mutex-race)
+> Zur Übersicht: [Beispiel mutex-race](../README.md#ein-bug-als-einstieg-mutex-race)
 
 Dieser Artikel dokumentiert die Inbetriebnahme von Chronos, einem statischen Race-Detektor für Go. Er beschreibt, welche Hürden bei der Einrichtung auftreten, und prüft die Funktionsfähigkeit anhand zweier Programme.
 

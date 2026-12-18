@@ -1,6 +1,6 @@
 # Stresstests: Grenzen von Chronos
 
-> Zur Übersicht: [Beispiel mutex-race](../README.md#beispiel-mutex-race) · [Grenzen von Chronos](../README.md#grenzen-von-chronos-false-positives-und-false-negatives)
+> Zur Übersicht: [Beispiel mutex-race](../README.md#ein-bug-als-einstieg-mutex-race) · [Grenzen von Chronos](../README.md#grenzen-von-chronos-false-positives-und-false-negatives)
 
 Chronos verfolgt geschützte Speicherzugriffe, um Races zu finden. Dieser Artikel prüft anhand minimaler Go-Programme, wo dieses Verfahren an seine Grenzen stößt. Die Testprogramme liegen in `src/github.com/seminar/` und lassen sich mit [test-src.sh](../test-src.sh) reproduzieren. Das Ergebnis wird in [chronos-report.md](../chronos-report.md) festgehalten.
 
